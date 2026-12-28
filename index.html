@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Thapar Navigator</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #222; }
+    h2 { margin: 0 0 12px; padding: 14px; background: #a31f34; color: white; text-align: center; font-size: 20px; }
+    body > input, body > button, body > p { margin-left: 12px; }
+    input, select, button { font-size: 16px; padding: 10px; border: 1px solid #ccc; border-radius: 8px; }
+    input { width: calc(100% - 130px); max-width: 400px; }
+    button { background: #a31f34; color: white; border: none; cursor: pointer; }
+    select { max-width: 200px; margin: 0 8px 8px 0; }
+    #info { display: block; margin-top: 8px; }
+    #error { margin: 0 12px; }
+    #map { height: 65vh !important; }
+  </style>
+</head>
+<body>
+  <h2>Thapar Visitor Navigator</h2>
+  <p id="error" style="color: red; font-weight: bold;"></p>
+
+  <input id="search" list="names" placeholder="Where do you want to go?">
+  <datalist id="names"></datalist>
+  <button id="btn">Search</button>
+
+  <p>
+    From: <select id="from"></select>
+    To: <select id="to"></select>
+    <button id="routeBtn">Show Route</button>
+    <b id="info"></b>
+  </p>
+
+  <div id="map" style="height: 500px; margin-top: 10px;"></div>
+
+  <script>
+    // Koi bhi error ho toh screen pe dikhao
+    window.addEventListener('error', function (e) {
+      const file = (e.filename || (e.target && (e.target.src || e.target.href)) || '').split('/').pop();
+      document.getElementById('error').textContent +=
+        'ERROR: ' + (e.message || 'File failed to load') + ' [' + file + (e.lineno ? ' line ' + e.lineno : '') + '] ';
+    }, true);
+  </script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="data.js"></script>
+  <script>
+    const map = L.map('map').setView([30.356, 76.365], 16);
+
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+      attribution: 'Tiles &copy; Esri',
+      maxZoom: 19
+    }).addTo(map);
+
+    const markers = {};
+    const points = {};
+    const links = {};
+
+    places.forEach(function (p) {
+      markers[p.name] = L.marker([p.lat, p.lng]).addTo(map).bindPopup(p.name);
+      document.getElementById('names').appendChild(new Option(p.name));
+      document.getElementById('from').add(new Option(p.name));
+      document.getElementById('to').add(new Option(p.name));
+    });
+    document.getElementById('from').add(new Option('My location'));
+
+    places.concat(junctions).forEach(function (p) {
+      points[p.name] = [p.lat, p.lng];
+      links[p.name] = [];
+    });
+    paths.forEach(function ([a, b]) {
+      if (points[a] && points[b]) {
+        links[a].push(b);
+        links[b].push(a);
+      }
+    });
+
+    // QR code: link ke end mein ?from=Library ho toh From apne aap set
+    const start = new URLSearchParams(window.location.search).get('from');
+    if (start && points[start]) document.getElementById('from').value = start;
+
+    // Search
+    function searchPlace() {
+      const text = document.getElementById('search').value.trim().toLowerCase();
+      if (text === '') return;
+
+      const found = places.find(p => p.name.toLowerCase().includes(text));
+      if (found) {
+        map.setView([found.lat, found.lng], 18);
+        markers[found.name].openPopup();
+      } else {
+        alert('Place not found');
+      }
+    }
+    document.getElementById('btn').addEventListener('click', searchPlace);
+    document.getElementById('search').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') searchPlace();
+    });
+
+    // Shortest route (Dijkstra)
+    function findRoute(start, end) {
+      if (!points[start]) return null;
+      const dist = { [start]: 0 };
+      const prev = {};
+      const todo = new Set(Object.keys(points));
+
+      while (todo.size > 0) {
+        let current = null;
+        todo.forEach(function (n) {
+          if (n in dist && (current === null || dist[n] < dist[current])) current = n;
+        });
+        if (current === null || current === end) break;
+        todo.delete(current);
+
+        links[current].forEach(function (next) {
+          const d = dist[current] + map.distance(points[current], points[next]);
+          if (!(next in dist) || d < dist[next]) {
+            dist[next] = d;
+            prev[next] = current;
+          }
+        });
+      }
+
+      if (!(end in dist)) return null;
+      const route = [end];
+      while (route[0] !== start) route.unshift(prev[route[0]]);
+      return { route: route, meters: dist[end] };
+    }
+
+    let line;
+    document.getElementById('routeBtn').addEventListener('click', function () {
+      const result = findRoute(
+        document.getElementById('from').value,
+        document.getElementById('to').value
+      );
+      if (line) line.remove();
+      if (!result) {
+        document.getElementById('info').textContent = 'Route not found';
+        return;
+      }
+      line = L.polyline(result.route.map(n => points[n]), { weight: 6 }).addTo(map);
+      map.fitBounds(line.getBounds(), { padding: [40, 40] });
+      document.getElementById('info').textContent =
+        Math.round(result.meters) + ' m, about ' + Math.ceil(result.meters / 80) + ' min walk';
+    });
+
+    // Live location
+    let me;
+    navigator.geolocation.watchPosition(function (pos) {
+      const here = [pos.coords.latitude, pos.coords.longitude];
+
+      if (me) me.setLatLng(here);
+      else me = L.circleMarker(here, { radius: 8, color: 'red', fillOpacity: 1 }).addTo(map);
+
+      let nearest = null;
+      places.concat(junctions).forEach(function (p) {
+        if (nearest === null || map.distance(here, points[p.name]) < map.distance(here, points[nearest])) {
+          nearest = p.name;
+        }
+      });
+      points['My location'] = here;
+      links['My location'] = [nearest];
+    }, function (err) {
+      console.log('Location error: ' + err.message);
+    }, { enableHighAccuracy: true });
+
+    // Click on the map to get coordinates
+    map.on('click', function (e) {
+      L.popup()
+        .setLatLng(e.latlng)
+        .setContent('lat: ' + e.latlng.lat.toFixed(5) + ', lng: ' + e.latlng.lng.toFixed(5))
+        .openOn(map);
+    });
+  </script>
+</body>
+</html>
