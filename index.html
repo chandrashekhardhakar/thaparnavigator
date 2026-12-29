@@ -31,6 +31,8 @@
     From: <select id="from"></select>
     To: <select id="to"></select>
     <button id="routeBtn">Show Route</button>
+    <button id="voiceBtn">🔊 Start Guidance</button>
+    <button id="stopBtn">Stop</button>
     <b id="info"></b>
   </p>
 
@@ -139,17 +141,91 @@
 
     async function roadRoute(from, to) {
       const url = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot/' +
-        from[1] + ',' + from[0] + ';' + to[1] + ',' + to[0] + '?overview=full&geometries=geojson';
+        from[1] + ',' + from[0] + ';' + to[1] + ',' + to[0] + '?overview=full&geometries=geojson&steps=true';
       const data = await (await fetch(url)).json();
       const r = data.routes[0];
-      return { line: r.geometry.coordinates.map(c => [c[1], c[0]]), meters: r.distance };
+      return { line: r.geometry.coordinates.map(c => [c[1], c[0]]), meters: r.distance, steps: r.legs[0].steps };
     }
+
+    // Voice directions
+    let directions = [];
+
+    function makeDirections(steps, place) {
+      const list = [];
+      function add(text, position) { list.push({ text: text, at: position }); }
+      steps.forEach(function (step, i) {
+        const type = step.maneuver.type;
+        const side = step.maneuver.modifier || '';
+        const at = [step.maneuver.location[1], step.maneuver.location[0]];
+        if (type === 'arrive') {
+          add('You have reached near ' + place + '.', at);
+          return;
+        }
+        let turn = 'Continue straight';
+        if (i === 0) turn = 'Start walking';
+        else if (side === 'uturn') turn = 'Make a U turn';
+        else if (side.includes('left')) turn = 'Turn left';
+        else if (side.includes('right')) turn = 'Turn right';
+        const m = Math.round(step.distance);
+        if (m > 0) add(turn + (i === 0 ? ' for ' : ', then walk ') + m + ' meters.', at);
+      });
+      return list;
+    }
+
+    let guiding = false;
+    let nextStep = 0;
+
+    function speak(text) {
+      const speech = new SpeechSynthesisUtterance(text);
+      speech.lang = 'en-IN';
+      speech.rate = 0.9;
+      speechSynthesis.speak(speech);
+    }
+
+    function stopGuidance() {
+      guiding = false;
+      if ('speechSynthesis' in window) speechSynthesis.cancel();
+    }
+
+    // GPS badalne par: agla mod paas aaya toh bolo
+    function guide(here) {
+      if (!guiding) return;
+      for (let i = nextStep; i < Math.min(nextStep + 2, directions.length); i++) {
+        if (map.distance(here, directions[i].at) < 20) {
+          speechSynthesis.cancel();
+          speak(directions[i].text);
+          nextStep = i + 1;
+          if (nextStep === directions.length) guiding = false;
+          return;
+        }
+      }
+    }
+
+    document.getElementById('voiceBtn').addEventListener('click', function () {
+      if (!('speechSynthesis' in window)) {
+        alert('Voice is not supported in this browser');
+        return;
+      }
+      stopGuidance();
+      if (!directions.length) {
+        speak('Please press Show Route first.');
+        return;
+      }
+      speak(directions[0].text);
+      nextStep = 1;
+      guiding = directions.length > 1;
+      // Screen on rakhne ki koshish
+      if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function () {});
+    });
+    document.getElementById('stopBtn').addEventListener('click', stopGuidance);
 
     document.getElementById('routeBtn').addEventListener('click', async function () {
       const info = document.getElementById('info');
       const a = document.getElementById('from').value;
       const b = document.getElementById('to').value;
       routeLayer.clearLayers();
+      directions = [];
+      stopGuidance();
       if (!points[a]) { info.textContent = 'Location not available yet'; return; }
       if (a === b) { info.textContent = 'Choose two different places'; return; }
       info.textContent = 'Finding route...';
@@ -158,6 +234,7 @@
       try {
         const road = await roadRoute(points[a], points[b]);
         line = road.line;
+        directions = makeDirections(road.steps, b);
         // Building se raaste tak dotted line
         const start = points[a], end = points[b];
         const dotted = { dashArray: '6 8', weight: 4 };
@@ -170,6 +247,7 @@
         line = own.route.map(n => points[n]);
         meters = own.meters;
         note = ' (approximate)';
+        directions = [{ text: 'Walk about ' + Math.round(meters) + ' meters to ' + b + '. Follow the line on the map.', at: points[a] }];
       }
 
       const drawn = L.polyline(line, { weight: 6 }).addTo(routeLayer);
@@ -191,6 +269,7 @@
           nearest = p.name;
         }
       });
+      guide(here);
       points['My location'] = here;
       links['My location'] = [nearest];
     }, function (err) {
