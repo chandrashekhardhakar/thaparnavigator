@@ -49,9 +49,14 @@
   <script>
     const map = L.map('map').setView([30.356, 76.365], 16);
 
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
-      attribution: 'Tiles &copy; Esri',
-      maxZoom: 19
+    // Online link pe OpenStreetMap, laptop pe double-click karne par Esri
+    const onLaptop = window.location.protocol === 'file:';
+    L.tileLayer(onLaptop
+      ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'
+      : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: onLaptop ? 'Tiles &copy; Esri' : '&copy; OpenStreetMap contributors',
+      maxNativeZoom: onLaptop ? 17 : 19, // isse aage wahi tasveer badi hoti hai
+      maxZoom: 20
     }).addTo(map);
 
     const markers = {};
@@ -129,21 +134,47 @@
       return { route: route, meters: dist[end] };
     }
 
-    let line;
-    document.getElementById('routeBtn').addEventListener('click', function () {
-      const result = findRoute(
-        document.getElementById('from').value,
-        document.getElementById('to').value
-      );
-      if (line) line.remove();
-      if (!result) {
-        document.getElementById('info').textContent = 'Route not found';
-        return;
+    // Route: pehle map ke asli raaston se (OSRM), fail ho toh apne paths se
+    const routeLayer = L.layerGroup().addTo(map);
+
+    async function roadRoute(from, to) {
+      const url = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot/' +
+        from[1] + ',' + from[0] + ';' + to[1] + ',' + to[0] + '?overview=full&geometries=geojson';
+      const data = await (await fetch(url)).json();
+      const r = data.routes[0];
+      return { line: r.geometry.coordinates.map(c => [c[1], c[0]]), meters: r.distance };
+    }
+
+    document.getElementById('routeBtn').addEventListener('click', async function () {
+      const info = document.getElementById('info');
+      const a = document.getElementById('from').value;
+      const b = document.getElementById('to').value;
+      routeLayer.clearLayers();
+      if (!points[a]) { info.textContent = 'Location not available yet'; return; }
+      if (a === b) { info.textContent = 'Choose two different places'; return; }
+      info.textContent = 'Finding route...';
+
+      let line, meters, note = '';
+      try {
+        const road = await roadRoute(points[a], points[b]);
+        line = road.line;
+        // Building se raaste tak dotted line
+        const start = points[a], end = points[b];
+        const dotted = { dashArray: '6 8', weight: 4 };
+        L.polyline([start, line[0]], dotted).addTo(routeLayer);
+        L.polyline([line[line.length - 1], end], dotted).addTo(routeLayer);
+        meters = road.meters + map.distance(start, line[0]) + map.distance(line[line.length - 1], end);
+      } catch (e) {
+        const own = findRoute(a, b);
+        if (!own) { info.textContent = 'Route not found'; return; }
+        line = own.route.map(n => points[n]);
+        meters = own.meters;
+        note = ' (approximate)';
       }
-      line = L.polyline(result.route.map(n => points[n]), { weight: 6 }).addTo(map);
-      map.fitBounds(line.getBounds(), { padding: [40, 40] });
-      document.getElementById('info').textContent =
-        Math.round(result.meters) + ' m, about ' + Math.ceil(result.meters / 80) + ' min walk';
+
+      const drawn = L.polyline(line, { weight: 6 }).addTo(routeLayer);
+      map.fitBounds(drawn.getBounds(), { padding: [40, 40] });
+      info.textContent = Math.round(meters) + ' m, about ' + Math.ceil(meters / 80) + ' min walk' + note;
     });
 
     // Live location
